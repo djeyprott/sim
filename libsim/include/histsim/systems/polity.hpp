@@ -672,4 +672,12 @@ std::string polity_fate_text(const Polity& polity);
 // Whether a polity's capital knows writing (what makes it a state).
 bool polity_has_writing(const World& world, const SimState& state, std::uint32_t polity);
 
+// A ruler's means to hold people on the land or move them (rulers' policy:
+// MigrationSystem, WarSystem): registers of the people are needed (writing);
+// a scribal bureaucracy gives the full means, without one kPolicyNoScribes.
+inline constexpr double kPolicyNoScribes = 0.5;
+double policy_means(const World& world, const SimState& state, std::uint32_t polity);
+// The ambition of a polity's ruler, 0-1 (0.5 without one).
+double ruler_ambition(const SimState& state, std::uint32_t polity);
+
 }  // namespace histsim

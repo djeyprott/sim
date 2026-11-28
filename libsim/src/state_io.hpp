@@ -304,7 +304,8 @@ void serialize(Ar& ar, SimState& s) {
     });
     for (std::vector<float>* v : {&s.conditions.food, &s.conditions.danger, &s.conditions.burden, &s.conditions.bondage,
                                   &s.conditions.sickness, &s.conditions.room, &s.conditions.town_gap, &s.conditions.slow_food,
-                                  &s.conditions.slow_danger, &s.conditions.slow_burden, &s.conditions.slow_sickness}) {
+                                  &s.conditions.slow_danger, &s.conditions.slow_burden, &s.conditions.slow_sickness,
+                                  &s.conditions.control}) {
         vec(ar, *v, [&](float& x) {
             double d = x;
             ar.f64(d);
@@ -360,6 +361,9 @@ void serialize(Ar& ar, SimState& s) {
         ar.u32(p.rebel);
         ar.u32(p.commander);
         ar.u32(p.priest);
+        ar.i64(p.holds);
+        ar.f64(p.leaving);
+        ar.f64(p.held);
     });
     doubles(ar, s.stocks);
     doubles(ar, s.prices);

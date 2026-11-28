@@ -203,6 +203,16 @@ public:
     static constexpr double kWage = 2.0;      // goods worth a family's food a year (food at base price 1 a person)
     static constexpr double kWarChest = 0.2;  // of the capital's goods a realm will spend on hiring in a year
     static constexpr double kMinBand = 50.0;
+
+    // Deportation (rulers' policy; polity.hpp policy_means). A realm that
+    // takes land of another people (its people of another culture root than
+    // the realm's founders) may move kDeportShare of them to the land of its
+    // own with the most room (the conditions' room, at most that much): chance
+    // its ruler's ambition x its means. The deported raise the unrest of the
+    // land they are moved to (its province's, or the crown's) by kMovedUnrest
+    // x their share of its people.
+    static constexpr double kDeportShare = 0.25;
+    static constexpr double kMovedUnrest = 1.0;
 };
 
 // The cells within `km` of a cell (itself included), by walking neighbours.

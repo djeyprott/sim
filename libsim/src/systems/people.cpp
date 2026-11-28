@@ -41,6 +41,7 @@ constexpr std::uint32_t kExodusEntity = 0x50000000u;
 constexpr std::uint32_t kWanderEntity = 0x60000000u;
 constexpr std::uint32_t kTrekEntity = 0x70000000u;
 constexpr std::uint32_t kSettleEntity = 0x80000000u;
+constexpr std::uint32_t kPolicyEntity = 0x90000000u;
 
 // Push: how bad life is (positive) or how good (negative) with this food per
 // head, danger, burden and sickness (people.hpp).
@@ -277,6 +278,56 @@ void MigrationSystem::step(StepContext& ctx) {
         return kMoveCost * w.grid.distance_km(from, to) / 100.0 * (1.0 + kClimbCostPerKm * climb_km) * (sea ? kSeaCost : 1.0);
     };
 
+    // ---- Rulers' policy: a realm with the means whose people are leaving
+    // while its land has room for more may hold them on the land.
+    const std::size_t np = s.polities.size();
+    const bool ruled = s.polity_of.size() == n;
+    std::vector<double> hold_means(np, 0.0);  // of realms holding their people
+    if (ruled) {
+        std::vector<double> room(np, 0.0);
+        for (CellId c = 0; c < n; ++c) {
+            const std::uint32_t p = s.polity_of[c];
+            if (p != 0 && p < np) room[p] += std::max(0.0, value_at(cond.room, c));
+        }
+        for (std::uint32_t id = 1; id < np; ++id) {
+            Polity& pol = s.polities[id];
+            if (pol.ended != kNever) {
+                pol.holds = kNever;
+                continue;
+            }
+            const double means = policy_means(w, s, id);
+            const double ambition = ruler_ambition(s, id);
+            const bool need = pol.leaving + pol.held > 0.0 && room[id] >= 1.0;
+            RngStream rng = ctx.rng(Stream::Migration, kPolicyEntity | id);
+            if (means <= 0.0) {
+                pol.holds = kNever;
+            } else if (pol.holds == kNever) {
+                if (need && rng.uniform() < kPolicyChance * ambition) pol.holds = ctx.tick;
+            } else if (!need && rng.uniform() < kPolicyChance * (1.0 - ambition)) {
+                pol.holds = kNever;
+            }
+            if (pol.holds != kNever) hold_means[id] = means;
+            pol.leaving = pol.held = 0.0;
+        }
+    }
+    // The share of departures from `c` to `d` its rulers hold back.
+    auto hold_at = [&](CellId c, CellId d) {
+        if (!ruled) return 0.0;
+        const std::uint32_t p = s.polity_of[c];
+        if (p == 0 || p >= np || hold_means[p] <= 0.0 || s.polity_of[d] == p) return 0.0;
+        return std::clamp(hold_means[p] * value_at(cond.control, c), 0.0, 1.0);
+    };
+    // Per cell: people who left their realm's land this year, and who would
+    // have but were held.
+    std::vector<double> left_at(ruled ? n : 0, 0.0), held_at(ruled ? n : 0, 0.0);
+    auto note_leaving = [&](CellId c, CellId d, double gone, double held) {
+        if (!ruled) return;
+        const std::uint32_t p = s.polity_of[c];
+        if (p == 0 || p >= np || s.polity_of[d] == p) return;
+        left_at[c] += gone;
+        held_at[c] += held;
+    };
+
     // ---- Everyday movement, per cell in parallel: each cell's bands are
     // gathered per chunk and added in cell order afterwards.
     struct Outbox {
@@ -357,8 +408,12 @@ void MigrationSystem::step(StepContext& ctx) {
             band.farming = co.farming;
             band.bonded = co.bonded;
             std::int64_t band_size = 0;
+            const double hold = hold_at(c, band.cell);
+            double would = 0.0;
             for (int b = 0; b < kAgeBins; ++b) {
-                const double share = std::min(1.0, rate * kMigrationByAge[b] * (1.0 - kFarmerStay * settled) * moves);
+                const double wanted = std::min(1.0, rate * kMigrationByAge[b] * (1.0 - kFarmerStay * settled) * moves);
+                would += wanted * static_cast<double>(co.female[b] + co.male[b]);
+                const double share = wanted * (1.0 - hold);
                 const auto mf = std::min<std::int64_t>(co.female[b], stochastic_round(share * co.female[b], rng));
                 const auto mm = std::min<std::int64_t>(co.male[b], stochastic_round(share * co.male[b], rng));
                 co.female[b] -= static_cast<std::uint32_t>(mf);
@@ -367,6 +422,7 @@ void MigrationSystem::step(StepContext& ctx) {
                 band.male[b] = static_cast<std::uint32_t>(mm);
                 band_size += mf + mm;
             }
+            note_leaving(c, band.cell, static_cast<double>(band_size), hold * would);
             if (band_size > 0) {
                 out.arrivals.push_back(band);
                 out.moved += band_size;
@@ -497,8 +553,10 @@ void MigrationSystem::step(StepContext& ctx) {
         const double group = std::min({std::max(wanted, kColonyMinShare * there), 0.5 * best_room,
                                        kColonizeMaxShare * static_cast<double>(s.cell_population[c])});
         RngStream rng = ctx.rng(Stream::Migration, kColonizeEntity | c);
-        Cohort band = split_off(*settlers, best, group / static_cast<double>(std::max<std::int64_t>(1, settlers->total())), rng);
+        const double hold = hold_at(c, best);
+        Cohort band = split_off(*settlers, best, (1.0 - hold) * group / static_cast<double>(std::max<std::int64_t>(1, settlers->total())), rng);
         const std::int64_t size = band.total();
+        note_leaving(c, best, static_cast<double>(size), hold * group);
         if (size <= 0) continue;
         arrivals.push_back(band);
         moved += size;
@@ -598,7 +656,11 @@ void MigrationSystem::step(StepContext& ctx) {
         const std::uint32_t enemy = cause == MigrationCause::War && !s.polity_of.empty() ? s.polity_of[c] : 0;
         const CellId to = refuge(c, kInvalidCell, enemy);
         if (to == kInvalidCell) continue;
-        Cohort band = split_off(*folk, to, std::min(kMaxExodusShare, go), rng);
+        // Rulers who hold their people keep most of them.
+        const double hold = hold_at(c, to);
+        const double share = std::min(kMaxExodusShare, go);
+        Cohort band = split_off(*folk, to, (1.0 - hold) * share, rng);
+        note_leaving(c, to, static_cast<double>(band.total()), hold * share * static_cast<double>(folk->total() + band.total()));
         if (band.total() <= 0) continue;
         arrivals.push_back(band);
         moved += band.total();
@@ -609,7 +671,6 @@ void MigrationSystem::step(StepContext& ctx) {
     // ---- Wandering peoples: tribes and confederations on the move, step by
     // step.
     if (s.polity_of.size() == n && s.polities.size() > 1) {
-        const std::size_t np = s.polities.size();
         std::vector<std::vector<CellId>> held(np);
         std::vector<double> people(np, 0.0);
         for (CellId c = 0; c < n; ++c) {
@@ -942,6 +1003,42 @@ void MigrationSystem::step(StepContext& ctx) {
     }, 256);
     if (merged_any.load()) s.normalize_cohorts(n);
 
+    // ---- Who left each realm and who was held: held people's push turns to
+    // unrest, in their province (or the crown's own land).
+    if (ruled) {
+        const bool provinces = s.province_of.size() == n;
+        std::vector<double> province_people(provinces ? s.provinces.size() : 0, 0.0), province_held(province_people.size(), 0.0);
+        std::vector<double> crown_people(np, 0.0), crown_held(np, 0.0);
+        for (CellId c = 0; c < n; ++c) {
+            const std::uint32_t p = s.polity_of[c];
+            if (p == 0 || p >= np) continue;
+            Polity& pol = s.polities[p];
+            pol.leaving += left_at[c];
+            pol.held += held_at[c];
+            const std::uint32_t v = provinces ? s.province_of[c] : 0;
+            const bool in_province = v != 0 && v < s.provinces.size() && s.provinces[v].polity == p && s.provinces[v].ended == kNever;
+            const double people = static_cast<double>(s.cell_population[c]);
+            if (in_province) {
+                province_people[v] += people;
+                province_held[v] += held_at[c];
+            } else {
+                crown_people[p] += people;
+                crown_held[p] += held_at[c];
+            }
+        }
+        for (std::size_t v = 1; v < province_held.size(); ++v) {
+            if (province_held[v] > 0.0 && province_people[v] > 0.0) {
+                Province& pv = s.provinces[v];
+                pv.unrest = std::min(1.0, pv.unrest + kHeldUnrest * province_held[v] / province_people[v]);
+            }
+        }
+        for (std::uint32_t p = 1; p < np; ++p) {
+            if (crown_held[p] > 0.0 && crown_people[p] > 0.0) {
+                Polity& pol = s.polities[p];
+                pol.unrest = std::min(1.0, pol.unrest + kHeldUnrest * crown_held[p] / crown_people[p]);
+            }
+        }
+    }
 
     for (CellId c = 0; c < n; ++c) {
         if (s.cell_population[c] > 0 && !s.ever_settled[c]) {

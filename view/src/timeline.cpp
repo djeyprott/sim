@@ -50,6 +50,7 @@ const char* cause_text(MigrationCause c) {
         case MigrationCause::Conquest: return "following their horde into conquered land";
         case MigrationCause::Burden: return "fleeing taxes and tribute";
         case MigrationCause::Plague: return "fleeing plague";
+        case MigrationCause::Deported: return "deported by their conquerors";
     }
     return "";
 }

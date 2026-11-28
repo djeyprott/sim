@@ -224,6 +224,21 @@ public:
     static constexpr double kSettleShare = 0.3;
     // Folk migrations of at least this many people are recorded.
     static constexpr std::int64_t kFolkRecordPeople = 1000;
+
+    // Rulers' policy (conditions and migration design). A realm with the
+    // means (polity.hpp policy_means: writing, fully with a scribal
+    // bureaucracy) whose people left last year, or would have, while its
+    // land has room for more (labour short) begins to hold them on the
+    // land: chance kPolicyChance x its ruler's ambition a year. It lets them
+    // go again once none would leave or its land is full (kPolicyChance x
+    // (1 - ambition) a year), or when it loses the means. Held, departures
+    // for land outside the realm, by everyday moves, colonists and folk
+    // migrations alike, fall by its means x its control there (the
+    // conditions' control); each person held raises the unrest of their
+    // province (or the crown's own land) by kHeldUnrest x 1 / its people:
+    // the push they could not follow.
+    static constexpr double kPolicyChance = 0.1;
+    static constexpr double kHeldUnrest = 1.0;
 };
 
 // Appends one YearRecord per year (last in the tick).

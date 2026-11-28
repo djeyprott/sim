@@ -8,6 +8,7 @@
 #include "histsim/figures.hpp"
 #include "histsim/systems/bondage.hpp"
 #include "histsim/systems/diplomacy.hpp"
+#include "histsim/systems/people.hpp"
 #include "histsim/systems/polity.hpp"
 #include "histsim/systems/technology.hpp"
 
@@ -441,6 +442,11 @@ void WarSystem::step(StepContext& ctx) {
     auto control_of = [&](std::uint32_t id, CellId c) {
         return reach[id] > 0.0 ? polity_control(rule_km_of(id, c), reach[id]) : 0.0;
     };
+    // Each cell's ruler's control there, for the conditions layer.
+    s.conditions.control.assign(n, 0.0f);
+    for (std::uint32_t id = 1; id < np; ++id) {
+        for (CellId c : cells[id]) s.conditions.control[c] = static_cast<float>(control_of(id, c));
+    }
     const double slack = std::max(0.0, kLevel5CellKm * w.cell_scale() - kConquestNearKm);
     const Armies armies = raise_armies(w, s, &rule);
     const std::vector<double> load = admin_loads(w, s, rule, reach);
@@ -561,6 +567,59 @@ void WarSystem::step(StepContext& ctx) {
             }
         }
     }
+
+    // Deportation: a conqueror with the means may move a conquered people to
+    // its own land that has room for them.
+    const bool has_room = s.conditions.room.size() == n;
+    auto deport = [&](std::uint32_t conqueror, CellId taken, RngStream& rng) {
+        if (!has_room || conqueror == 0 || s.cell_population[taken] == 0) return;
+        const Polity& pol = s.polities[conqueror];
+        const std::uint32_t root = pol.culture < s.cultures.size() ? s.cultures[pol.culture].root : 0;
+        const Cohort* largest = nullptr;
+        for (auto i = s.cohort_begin[taken]; i < s.cohort_begin[taken + 1]; ++i) {
+            if (largest == nullptr || s.cohorts[i].total() > largest->total()) largest = &s.cohorts[i];
+        }
+        if (largest == nullptr || largest->culture >= s.cultures.size() || s.cultures[largest->culture].root == root) return;
+        const double means = policy_means(w, s, conqueror);
+        if (means <= 0.0 || rng.uniform() >= ruler_ambition(s, conqueror) * means) return;
+        CellId dest = kInvalidCell;
+        double room = 0.0;
+        for (CellId c : cells[conqueror]) {
+            if (c == taken || s.polity_of[c] != conqueror) continue;
+            const double r = s.conditions.room[c];
+            if (r > room || (r == room && dest != kInvalidCell && c < dest)) room = r, dest = c;
+        }
+        if (dest == kInvalidCell || room < 1.0) return;
+        const double people = static_cast<double>(s.cell_population[taken]);
+        const double share = std::min(kDeportShare, room / people);
+        const std::size_t first = arrivals.size();
+        const std::uint32_t language = largest->language, culture = largest->culture;
+        flee(s, taken, dest, share, rng, arrivals);
+        std::int64_t moved = 0;
+        for (std::size_t i = first; i < arrivals.size(); ++i) moved += arrivals[i].total();
+        if (moved <= 0) return;
+        // Unrest where they are put.
+        const std::uint32_t v = s.province_of.size() == n ? s.province_of[dest] : 0;
+        if (v != 0 && v < s.provinces.size() && s.provinces[v].polity == conqueror && s.provinces[v].ended == kNever) {
+            double there = 0.0;
+            for (CellId c : cells[conqueror]) {
+                if (s.province_of[c] == v) there += static_cast<double>(s.cell_population[c]);
+            }
+            Province& pv = s.provinces[v];
+            pv.unrest = std::min(1.0, pv.unrest + kMovedUnrest * static_cast<double>(moved) / std::max(1.0, there));
+        } else {
+            double there = 0.0;
+            for (CellId c : cells[conqueror]) {
+                if (s.province_of.size() != n || s.province_of[c] == 0) there += static_cast<double>(s.cell_population[c]);
+            }
+            Polity& crown = s.polities[conqueror];
+            crown.unrest = std::min(1.0, crown.unrest + kMovedUnrest * static_cast<double>(moved) / std::max(1.0, there));
+        }
+        if (moved >= MigrationSystem::kFolkRecordPeople) {
+            s.migrations.push_back({tick, taken, dest, moved, language, culture, MigrationCause::Deported, 0, conqueror});
+            s.events.push_back({tick, EventType::FolkMigration, taken, static_cast<std::int64_t>(s.migrations.size() - 1)});
+        }
+    };
 
     // ---- Wars under way.
     std::vector<std::int8_t> side(np, 0);
@@ -859,6 +918,7 @@ void WarSystem::step(StepContext& ctx) {
             note_land_lost(s, target, s.polity_of[target], tick);
             s.polity_of[target] = s.polity_of[from];
             if (s.polities[s.polity_of[from]].nomadic) s.settling.push_back({from, target, s.polity_of[from]});
+            deport(s.polity_of[from], target, rng);
             s.polities[s.polity_of[from]].infamy +=
                 (restoring ? Diplomacy::kRestoreInfamy : 1.0) * Diplomacy::kInfamyLand /
                 std::max(Diplomacy::kInfamyFloor, static_cast<double>(cells[s.polity_of[from]].size()));

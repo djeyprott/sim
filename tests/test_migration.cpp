@@ -1,6 +1,7 @@
 // Colonists, folk migrations and chain reactions, and prestige in language
 // shift.
 #include <algorithm>
+#include <string>
 #include <vector>
 
 #include "histsim/simulation.hpp"
@@ -343,4 +344,47 @@ TEST(normalize_with_arrivals_matches_adding_them_first) {
     CHECK(same);
     CHECK(a.cohort_begin == b.cohort_begin);
     CHECK(a.cell_population == b.cell_population);
+}
+
+TEST(migration_a_ruler_with_the_means_holds_people_on_the_land_and_they_grow_restless) {
+    // A famine at home that would send most of its people away; home is the
+    // whole of a realm with writing and scribes, in full control there,
+    // whose land has room and whose people have been leaving.
+    auto setup = [](Start& x, bool holding) {
+        SimState& s = x.s;
+        const World& w = x.sim.world();
+        const std::size_t n = w.cell_count();
+        s.polity_of.assign(n, 0);
+        s.polities.assign(2, Polity{});
+        Polity& pol = s.polities[1];
+        pol.id = 1;
+        pol.capital = x.home;
+        pol.culture = s.cohorts_in(x.home).front().culture;
+        pol.leaving = 1000.0;
+        if (holding) pol.holds = s.tick;
+        s.polity_of[x.home] = 1;
+        for (std::size_t k = 0; k < w.content->techniques.size(); ++k) {
+            const std::string& id = w.content->techniques[k].id;
+            if (id == "writing" || id == "bureaucracy") s.techniques[x.home] |= std::uint64_t{1} << k;
+        }
+        s.conditions.room.assign(n, 0.0f);
+        s.conditions.room[x.home] = 1000.0f;
+        s.conditions.control.assign(n, 0.0f);
+        s.conditions.control[x.home] = 1.0f;
+        s.env.capacity[x.home] = 0.4 * static_cast<double>(s.cell_population[x.home]);
+    };
+    Start free = start(), held = start();
+    setup(free, false);
+    setup(held, true);
+    const std::uint32_t before = held.s.cell_population[held.home];
+    migrate(free.sim.world(), free.s);
+    migrate(held.sim.world(), held.s);
+    // Free to go, a people leaves in a body; held, almost all stay.
+    CHECK(!free.s.migrations.empty());
+    CHECK(held.s.migrations.empty());
+    CHECK(held.s.cell_population[held.home] > free.s.cell_population[free.home]);
+    CHECK(held.s.cell_population[held.home] > 0.9 * before);
+    CHECK(held.s.polities[1].held > 0.0);
+    CHECK(held.s.polities[1].unrest > free.s.polities[1].unrest);
+    CHECK(held.s.polities[1].holds != kNever);
 }

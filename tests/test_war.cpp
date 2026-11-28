@@ -518,3 +518,52 @@ TEST(war_a_rich_realm_at_war_hires_mercenaries_who_go_home_when_it_ends) {
     CHECK(s.wars[id].ended != kNever);
     for (const MercenaryBand& m : s.mercenaries) CHECK(m.ended != kNever);
 }
+
+TEST(war_an_ambitious_ruler_with_scribes_deports_a_conquered_people_to_land_with_room) {
+    Setup x = two_polities();
+    SimState& s = x.s;
+    const World& w = x.sim.world();
+    const std::size_t n = w.cell_count();
+    // The victims are another people.
+    Culture other = s.cultures[s.cohorts_in(x.victim).front().culture];
+    other.id = static_cast<std::uint32_t>(s.cultures.size());
+    other.root = other.id;
+    other.parent = 0;
+    s.cultures.push_back(other);
+    for (auto i = s.cohort_begin[x.victim]; i < s.cohort_begin[x.victim + 1]; ++i) s.cohorts[i].culture = other.id;
+    s.normalize_cohorts(n);
+    // The conquerors write and keep scribes; their king is ambitious; one of
+    // their lands has room.
+    for (std::size_t k = 0; k < w.content->techniques.size(); ++k) {
+        const std::string& id = w.content->techniques[k].id;
+        if (id == "writing" || id == "bureaucracy") s.techniques[x.heart] |= std::uint64_t{1} << k;
+    }
+    if (s.figures.empty()) s.figures.emplace_back();
+    if (s.rulers.empty()) s.rulers.emplace_back();
+    Figure king;
+    king.id = static_cast<std::uint32_t>(s.figures.size());
+    king.ambition = 1.0;
+    s.figures.push_back(king);
+    Ruler r;
+    r.id = static_cast<std::uint32_t>(s.rulers.size());
+    r.polity = 1;
+    r.figure = king.id;
+    s.rulers.push_back(r);
+    s.polities[1].ruler = r.id;
+    CellId roomy = kInvalidCell;
+    for (CellId nb : w.grid.neighbors(x.heart)) {
+        if (nb != x.victim && roomy == kInvalidCell) roomy = nb;
+    }
+    s.conditions.room.assign(n, 0.0f);
+    s.conditions.room[roomy] = 1.0e6f;
+    const std::uint32_t id = start_war(w, s, s.tick, 1, 2, WarGoal::Conquest);
+    run_war_system(w, s, 30);
+    CHECK_EQ(s.polity_of[x.victim], 1u);
+    // Some of the conquered now live in the roomy land.
+    std::int64_t moved = 0;
+    for (const Cohort& co : s.cohorts_in(roomy)) {
+        if (co.culture == other.id) moved += co.total();
+    }
+    CHECK(moved > 0);
+    (void)id;
+}
