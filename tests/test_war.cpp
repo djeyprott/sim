@@ -478,3 +478,43 @@ TEST(diplomacy_an_overlord_stands_aside_from_its_subjects_quarrels_and_rivals_ba
     CHECK_EQ(s.wars[rising].patron, 4u);
     CHECK(on_side(s.wars[rising].attackers, 4));
 }
+
+TEST(war_a_rich_realm_at_war_hires_mercenaries_who_go_home_when_it_ends) {
+    Setup x = two_polities();
+    SimState& s = x.s;
+    const World& w = x.sim.world();
+    const std::size_t ng = w.content->goods.size();
+    // The strong capital's market holds goods; trade links carry word of
+    // the peoples around.
+    s.stocks.assign(w.cell_count() * ng, 0.0);
+    s.prices.assign(w.cell_count() * ng, 1.0);
+    s.stocks[x.heart * ng] = 10000.0;
+    s.route_value.assign(w.trade_edges.size(), 100.0);
+    // A people next door that no one rules.
+    CellId free_land = kInvalidCell;
+    for (CellId nb : w.grid.neighbors(x.heart)) {
+        if (nb != x.victim && free_land == kInvalidCell) free_land = nb;
+    }
+    s.polity_of[free_land] = 0;
+    // Many of them.
+    for (auto i = s.cohort_begin[free_land]; i < s.cohort_begin[free_land + 1]; ++i) {
+        Cohort& co = s.cohorts[i];
+        for (int b = 0; b < kAgeBins; ++b) co.female[b] *= 10, co.male[b] *= 10;
+    }
+    s.normalize_cohorts(w.cell_count());
+    const double before = polity_strengths(w, s)[1];
+    const std::uint32_t id = start_war(w, s, s.tick, 1, 2, WarGoal::Conquest);
+    run_war_system(w, s, 1);
+    CHECK(!s.mercenaries.empty());
+    const MercenaryBand band = s.mercenaries.front();
+    CHECK_EQ(band.polity, 1u);
+    CHECK_EQ(band.war, id);
+    CHECK(band.men >= WarSystem::kMinBand);
+    CHECK_EQ(band.home, free_land);
+    // Paid from the capital's goods.
+    CHECK(s.stocks[x.heart * ng] < 10000.0);
+    if (s.wars[id].ended == kNever) CHECK(polity_strengths(w, s)[1] > before);
+    run_war_system(w, s, 60);
+    CHECK(s.wars[id].ended != kNever);
+    for (const MercenaryBand& m : s.mercenaries) CHECK(m.ended != kNever);
+}

@@ -10,6 +10,7 @@
 
 #include "histsim/systems/bondage.hpp"
 #include "histsim/systems/conditions.hpp"
+#include "histsim/systems/contacts.hpp"
 #include "histsim/systems/culture.hpp"
 #include "histsim/systems/farming.hpp"
 #include "histsim/systems/polity.hpp"
@@ -434,6 +435,12 @@ void MigrationSystem::step(StepContext& ctx) {
     const std::int64_t period = kColonizeYears * static_cast<std::int64_t>(std::max(1.0, w.cell_scale()));
     std::vector<std::uint8_t> mark(reach > 1 ? n : 0, 0);
     std::vector<std::pair<CellId, int>> around;
+    // Beyond the land next door, people go only where they have word of
+    // (contacts.hpp).
+    Contacts contacts(w, s, ctx.tick);
+    std::vector<CellId> known_places;
+    auto is_known = [&](CellId d) { return std::binary_search(known_places.begin(), known_places.end(), d); };
+    const double spacing_km = WarSystem::kLevel5CellKm * w.cell_scale();
     for (CellId c = 0; c < n; ++c) {
         // Each cell looks for new land every kColonizeYears (staggered).
         if ((year + static_cast<std::int64_t>(c)) % period != 0) continue;
@@ -447,8 +454,17 @@ void MigrationSystem::step(StepContext& ctx) {
         const double party = kColonizeMaxShare * static_cast<double>(s.cell_population[c]);
         CellId best = kInvalidCell;
         double best_appeal = 0.0, best_room = 0.0;
+        const bool boats = technique_effects(w, c, techs).water_transport > 0.0 && !w.trade_edge_begin.empty();
+        double word_km = (static_cast<double>(reach) + 0.5) * spacing_km;
+        if (boats) {
+            for (std::uint32_t e : w.trade_links(c)) {
+                if (w.trade_edges[e].modes & kTradeSea) word_km = std::max(word_km, w.trade_edges[e].distance_km + 0.5 * spacing_km);
+            }
+        }
+        contacts.known_from(c, word_km, known_places);
+        std::sort(known_places.begin(), known_places.end());
         auto consider = [&](CellId nb, bool sea) {
-            if (!w.is_land[nb]) return;
+            if (!w.is_land[nb] || !is_known(nb)) return;
             const double could = farm_density(w, nb, known, techs, &s) * w.grid.area_km2(nb);
             const double room = could - static_cast<double>(s.cell_population[nb]);
             if (could <= 0.0 || room < 1.0) return;
@@ -467,7 +483,7 @@ void MigrationSystem::step(StepContext& ctx) {
                 }
             }
         }
-        if (technique_effects(w, c, techs).water_transport > 0.0 && !w.trade_edge_begin.empty()) {
+        if (boats) {
             for (std::uint32_t e : w.trade_links(c)) {
                 if (w.trade_edges[e].modes & kTradeSea) consider(w.trade_other(e, c), true);
             }
@@ -497,7 +513,8 @@ void MigrationSystem::step(StepContext& ctx) {
     auto refuge = [&](CellId from, CellId avoid, std::uint32_t not_ruled_by) {
         CellId best = kInvalidCell;
         double best_appeal = 0.0;
-        cells_within(w, from, kExodusKm, in_reach);
+        contacts.known_from(from, kExodusKm, in_reach);
+        std::sort(in_reach.begin(), in_reach.end());
         for (CellId d : in_reach) {
             if (d == from || d == avoid || !w.is_land[d]) continue;
             if (not_ruled_by != 0 && !s.polity_of.empty() && s.polity_of[d] == not_ruled_by) continue;
@@ -822,7 +839,8 @@ void MigrationSystem::step(StepContext& ctx) {
             const double range_km = kWanderKm + kWanderKmMobile * mobility;
             CellId target = kInvalidCell;
             double best = 0.0;
-            cells_within(w, pol.capital, range_km, in_reach);
+            contacts.known_from(pol.capital, range_km, in_reach);
+            std::sort(in_reach.begin(), in_reach.end());
             for (CellId d : in_reach) {
                 if (!w.is_land[d] || s.polity_of[d] == p || s.env.capacity[d] <= 0.0 || !weak_enough(p, d)) continue;
                 const double k = s.env.capacity[d];

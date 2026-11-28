@@ -469,6 +469,19 @@ struct Truce {
     Tick until = 0;
 };
 
+// A band of fighters hired from another people by a realm at war
+// (WarSystem). It brings word of its homeland to its employers and of
+// theirs home again (contacts.hpp), remembered for a generation after.
+struct MercenaryBand {
+    CellId home = kInvalidCell;  // the land they come from
+    std::uint32_t culture = 0;   // their people
+    std::uint32_t polity = 0;    // who hired them
+    std::uint32_t war = 0;       // the war they were hired for
+    double men = 0.0;
+    Tick hired = 0;
+    Tick ended = kNever;         // paid off, unpaid or their war over
+};
+
 enum class WarGoal : std::uint8_t {
     Conquest = 0,      // take land; the loser may become a vassal
     Tribute = 1,       // make the loser a tributary (nomads against farmers)
@@ -845,6 +858,7 @@ struct SimState {
     std::vector<War> wars;
     std::vector<Alliance> alliances;
     std::vector<Truce> truces;
+    std::vector<MercenaryBand> mercenaries;
     std::vector<std::uint32_t> war_deaths;
     std::vector<std::uint8_t> strife;
     std::int64_t war_deaths_total = 0;

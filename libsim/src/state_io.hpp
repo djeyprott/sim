@@ -401,6 +401,15 @@ void serialize(Ar& ar, SimState& s) {
         ar.u32(t.b);
         ar.i64(t.until);
     });
+    vec(ar, s.mercenaries, [&](MercenaryBand& m) {
+        ar.u32(m.home);
+        ar.u32(m.culture);
+        ar.u32(m.polity);
+        ar.u32(m.war);
+        ar.f64(m.men);
+        ar.i64(m.hired);
+        ar.i64(m.ended);
+    });
     vec(ar, s.war_deaths, [&](std::uint32_t& v) { ar.u32(v); });
     vec(ar, s.strife, [&](std::uint8_t& v) { ar.u8(v); });
     ar.i64(s.war_deaths_total);

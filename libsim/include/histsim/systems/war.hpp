@@ -186,6 +186,23 @@ public:
     static constexpr double kForage = 0.5;
     static constexpr double kForageDeaths = 0.02;
     static constexpr double kArmyUnrest = 0.05;
+
+    // Mercenaries (SimState::mercenaries). Each year a realm leading a side
+    // in a war may hire one more band from a people it has word of
+    // (contacts.hpp) within kHireKm of its capital, not its own subjects or
+    // its enemies: the one with the most fighters to spare, weighed by how
+    // warlike they are (their levy: kLevy x (0.5 + warfare) of their people,
+    // x (0.5 + warfare)). It hires as many of them as its capital's market
+    // can pay kWage a man a year from kWarChest of its goods; a band of
+    // fewer than kMinBand is not worth hiring. Each year the band is paid
+    // from the capital's goods (all goods alike) and goes home unpaid, or
+    // when its war ends or its employers fall. It fights for its employers
+    // with its own people's arms (men x (1 + their military)). The men are
+    // not taken from their homeland's people: they come home.
+    static constexpr double kHireKm = 600.0;
+    static constexpr double kWage = 2.0;      // goods worth a family's food a year (food at base price 1 a person)
+    static constexpr double kWarChest = 0.2;  // of the capital's goods a realm will spend on hiring in a year
+    static constexpr double kMinBand = 50.0;
 };
 
 // The cells within `km` of a cell (itself included), by walking neighbours.
