@@ -1,4 +1,5 @@
 #include "histsim/systems/war.hpp"
+#include "histsim/systems/contacts.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -7,6 +8,7 @@
 #include "histsim/figures.hpp"
 #include "histsim/systems/bondage.hpp"
 #include "histsim/systems/diplomacy.hpp"
+#include "histsim/systems/people.hpp"
 #include "histsim/systems/polity.hpp"
 #include "histsim/systems/technology.hpp"
 
@@ -208,6 +210,12 @@ Armies raise_armies(const World& w, const SimState& s, const RuleField* given = 
                          (has_institution(p.institutions, Institution::Army) ? Institutions::kArmyStrength : 1.0);
         // Followers come for the plunder.
         if (p.nomadic) a.strength[id] *= 1.0 + WarSystem::kPlunderStrength * plunder_plenty(p, people[id]);
+    }
+    // Hired bands fight with their own people's arms.
+    for (const MercenaryBand& m : s.mercenaries) {
+        if (m.ended != kNever || m.polity == 0 || m.polity >= np || !alive(s, m.polity)) continue;
+        const TechEffects e = technique_effects(w, m.home, techniques_in(s, m.home));
+        a.strength[m.polity] += m.men * (1.0 + e.military);
     }
     return a;
 }
@@ -434,6 +442,11 @@ void WarSystem::step(StepContext& ctx) {
     auto control_of = [&](std::uint32_t id, CellId c) {
         return reach[id] > 0.0 ? polity_control(rule_km_of(id, c), reach[id]) : 0.0;
     };
+    // Each cell's ruler's control there, for the conditions layer.
+    s.conditions.control.assign(n, 0.0f);
+    for (std::uint32_t id = 1; id < np; ++id) {
+        for (CellId c : cells[id]) s.conditions.control[c] = static_cast<float>(control_of(id, c));
+    }
     const double slack = std::max(0.0, kLevel5CellKm * w.cell_scale() - kConquestNearKm);
     const Armies armies = raise_armies(w, s, &rule);
     const std::vector<double> load = admin_loads(w, s, rule, reach);
@@ -484,6 +497,129 @@ void WarSystem::step(StepContext& ctx) {
     s.truces.erase(std::remove_if(s.truces.begin(), s.truces.end(),
                                   [&](const Truce& t) { return t.until <= tick || !alive(s, t.a) || !alive(s, t.b); }),
                    s.truces.end());
+
+    // ---- Mercenaries: bands go home or are paid; leaders at war hire more.
+    if (have_stocks) {
+        auto goods_value = [&](CellId c) {
+            double v = 0.0;
+            for (std::size_t g = 0; g < ng; ++g) v += s.stocks[c * ng + g] * s.prices[c * ng + g];
+            return v;
+        };
+        auto pay = [&](CellId c, double cost) {
+            const double v = goods_value(c);
+            if (v < cost || v <= 0.0) return false;
+            const double keep = 1.0 - cost / v;
+            for (std::size_t g = 0; g < ng; ++g) s.stocks[c * ng + g] *= keep;
+            return true;
+        };
+        std::vector<std::uint8_t> serving(n, 0);  // homelands with a band out
+        for (MercenaryBand& m : s.mercenaries) {
+            if (m.ended != kNever) continue;
+            const bool over = !alive(s, m.polity) || m.war == 0 || m.war >= s.wars.size() || s.wars[m.war].ended != kNever;
+            if (over || !pay(s.polities[m.polity].capital, m.men * kWage)) {
+                m.ended = tick;
+                continue;
+            }
+            serving[m.home] = 1;
+        }
+        // Bands remembered past a generation are forgotten.
+        const Tick forget = static_cast<Tick>(Contacts::kBandMemoryYears * static_cast<double>(kTicksPerYear));
+        s.mercenaries.erase(std::remove_if(s.mercenaries.begin(), s.mercenaries.end(),
+                                           [&](const MercenaryBand& m) { return m.ended != kNever && tick - m.ended >= forget; }),
+                            s.mercenaries.end());
+        Contacts contacts(w, s, tick);
+        std::vector<CellId> known;
+        for (std::size_t wi = 1; wi < s.wars.size(); ++wi) {
+            const War& war = s.wars[wi];
+            if (war.ended != kNever || war.attackers.empty() || war.defenders.empty()) continue;
+            for (int sd = 0; sd < 2; ++sd) {
+                const std::uint32_t lead = sd == 0 ? war.attackers.front() : war.defenders.front();
+                if (!alive(s, lead) || s.polities[lead].nomadic) continue;
+                const CellId seat = s.polities[lead].capital;
+                const double budget = kWarChest * goods_value(seat);
+                if (budget < kMinBand * kWage) continue;
+                auto in_war = [&](std::uint32_t q) {
+                    return std::find(war.attackers.begin(), war.attackers.end(), q) != war.attackers.end() ||
+                           std::find(war.defenders.begin(), war.defenders.end(), q) != war.defenders.end();
+                };
+                contacts.known_from(seat, kHireKm, known);
+                std::sort(known.begin(), known.end());
+                CellId best = kInvalidCell;
+                double best_score = 0.0, best_men = 0.0;
+                for (CellId d : known) {
+                    if (s.cell_population[d] == 0 || serving[d] || !w.is_land[d]) continue;
+                    const std::uint32_t q = s.polity_of[d];
+                    if (q != 0 && alive(s, q) && (q == lead || top_overlord(s, q) == lead || in_war(q) || in_war(top_overlord(s, q)))) continue;
+                    const double warfare = cell_trait(s, d, i_warfare);
+                    const double men = kLevy * (0.5 + warfare) * static_cast<double>(s.cell_population[d]);
+                    const double score = men * (0.5 + warfare);
+                    if (score > best_score) best_score = score, best = d, best_men = men;
+                }
+                if (best == kInvalidCell) continue;
+                const double men = std::min(best_men, budget / kWage);
+                if (men < kMinBand || !pay(seat, men * kWage)) continue;
+                const Cohort* people = nullptr;
+                for (auto i = s.cohort_begin[best]; i < s.cohort_begin[best + 1]; ++i) {
+                    if (people == nullptr || s.cohorts[i].total() > people->total()) people = &s.cohorts[i];
+                }
+                s.mercenaries.push_back({best, people != nullptr ? people->culture : 0u, lead, static_cast<std::uint32_t>(wi), men, tick, kNever});
+                serving[best] = 1;
+            }
+        }
+    }
+
+    // Deportation: a conqueror with the means may move a conquered people to
+    // its own land that has room for them.
+    const bool has_room = s.conditions.room.size() == n;
+    auto deport = [&](std::uint32_t conqueror, CellId taken, RngStream& rng) {
+        if (!has_room || conqueror == 0 || s.cell_population[taken] == 0) return;
+        const Polity& pol = s.polities[conqueror];
+        const std::uint32_t root = pol.culture < s.cultures.size() ? s.cultures[pol.culture].root : 0;
+        const Cohort* largest = nullptr;
+        for (auto i = s.cohort_begin[taken]; i < s.cohort_begin[taken + 1]; ++i) {
+            if (largest == nullptr || s.cohorts[i].total() > largest->total()) largest = &s.cohorts[i];
+        }
+        if (largest == nullptr || largest->culture >= s.cultures.size() || s.cultures[largest->culture].root == root) return;
+        const double means = policy_means(w, s, conqueror);
+        if (means <= 0.0 || rng.uniform() >= ruler_ambition(s, conqueror) * means) return;
+        CellId dest = kInvalidCell;
+        double room = 0.0;
+        for (CellId c : cells[conqueror]) {
+            if (c == taken || s.polity_of[c] != conqueror) continue;
+            const double r = s.conditions.room[c];
+            if (r > room || (r == room && dest != kInvalidCell && c < dest)) room = r, dest = c;
+        }
+        if (dest == kInvalidCell || room < 1.0) return;
+        const double people = static_cast<double>(s.cell_population[taken]);
+        const double share = std::min(kDeportShare, room / people);
+        const std::size_t first = arrivals.size();
+        const std::uint32_t language = largest->language, culture = largest->culture;
+        flee(s, taken, dest, share, rng, arrivals);
+        std::int64_t moved = 0;
+        for (std::size_t i = first; i < arrivals.size(); ++i) moved += arrivals[i].total();
+        if (moved <= 0) return;
+        // Unrest where they are put.
+        const std::uint32_t v = s.province_of.size() == n ? s.province_of[dest] : 0;
+        if (v != 0 && v < s.provinces.size() && s.provinces[v].polity == conqueror && s.provinces[v].ended == kNever) {
+            double there = 0.0;
+            for (CellId c : cells[conqueror]) {
+                if (s.province_of[c] == v) there += static_cast<double>(s.cell_population[c]);
+            }
+            Province& pv = s.provinces[v];
+            pv.unrest = std::min(1.0, pv.unrest + kMovedUnrest * static_cast<double>(moved) / std::max(1.0, there));
+        } else {
+            double there = 0.0;
+            for (CellId c : cells[conqueror]) {
+                if (s.province_of.size() != n || s.province_of[c] == 0) there += static_cast<double>(s.cell_population[c]);
+            }
+            Polity& crown = s.polities[conqueror];
+            crown.unrest = std::min(1.0, crown.unrest + kMovedUnrest * static_cast<double>(moved) / std::max(1.0, there));
+        }
+        if (moved >= MigrationSystem::kFolkRecordPeople) {
+            s.migrations.push_back({tick, taken, dest, moved, language, culture, MigrationCause::Deported, 0, conqueror});
+            s.events.push_back({tick, EventType::FolkMigration, taken, static_cast<std::int64_t>(s.migrations.size() - 1)});
+        }
+    };
 
     // ---- Wars under way.
     std::vector<std::int8_t> side(np, 0);
@@ -782,6 +918,7 @@ void WarSystem::step(StepContext& ctx) {
             note_land_lost(s, target, s.polity_of[target], tick);
             s.polity_of[target] = s.polity_of[from];
             if (s.polities[s.polity_of[from]].nomadic) s.settling.push_back({from, target, s.polity_of[from]});
+            deport(s.polity_of[from], target, rng);
             s.polities[s.polity_of[from]].infamy +=
                 (restoring ? Diplomacy::kRestoreInfamy : 1.0) * Diplomacy::kInfamyLand /
                 std::max(Diplomacy::kInfamyFloor, static_cast<double>(cells[s.polity_of[from]].size()));

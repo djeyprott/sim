@@ -298,6 +298,26 @@ bool polity_has_writing(const World& w, const SimState& s, std::uint32_t id) {
     return false;
 }
 
+double policy_means(const World& w, const SimState& s, std::uint32_t id) {
+    if (id == 0 || id >= s.polities.size()) return 0.0;
+    const auto& techs = w.content->techniques;
+    const std::uint64_t known = techniques_in(s, s.polities[id].capital);
+    bool writing = false, scribes = false;
+    for (std::size_t k = 0; k < techs.size() && k < 64; ++k) {
+        if (techs[k].id == "writing") writing = (known >> k) & 1u;
+        if (techs[k].id == "bureaucracy") scribes = (known >> k) & 1u;
+    }
+    return writing ? (scribes ? 1.0 : kPolicyNoScribes) : 0.0;
+}
+
+double ruler_ambition(const SimState& s, std::uint32_t id) {
+    if (id == 0 || id >= s.polities.size()) return 0.5;
+    const std::uint32_t r = s.polities[id].ruler;
+    if (r == 0 || r >= s.rulers.size()) return 0.5;
+    const std::uint32_t f = s.rulers[r].figure;
+    return f != 0 && f < s.figures.size() ? s.figures[f].ambition : 0.5;
+}
+
 const char* polity_level(const World& w, const SimState& s, std::uint32_t id) {
     if (id == 0 || id >= s.polities.size()) return "";
     if (!polity_has_writing(w, s, id)) return s.polities[id].nomadic ? "confederation" : "chiefdom";

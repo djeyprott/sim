@@ -1515,6 +1515,24 @@ std::vector<Row> describe_cell_rows(const Simulation& sim, CellId c,
         if (pol.authority < 0.95) {
             f.push_back({"Authority", fmt("%.0f%%", 100.0 * pol.authority) + " (shaken by defeats and losses)"});
         }
+        if (pol.holds != kNever) {
+            f.push_back({"Its people", "held on the land since year " + std::to_string(pol.holds / kTicksPerYear) + " (" +
+                                           with_commas(static_cast<long long>(pol.held)) + " held, " +
+                                           with_commas(static_cast<long long>(pol.leaving)) + " left last year)"});
+        } else if (pol.leaving >= 1.0) {
+            f.push_back({"Its people", "free to leave (" + with_commas(static_cast<long long>(pol.leaving)) + " left last year)"});
+        }
+        {
+            int bands = 0;
+            double men = 0.0;
+            for (const MercenaryBand& band : s.mercenaries) {
+                if (band.polity == ruler && band.ended == kNever) ++bands, men += band.men;
+            }
+            if (bands > 0) {
+                f.push_back({"Mercenaries", std::to_string(bands) + (bands == 1 ? " band, " : " bands, ") +
+                                                with_commas(static_cast<long long>(men)) + " men"});
+            }
+        }
         if (pol.institutions != 0) {
             std::string list;
             for (std::size_t k = 0; k < kInstitutionCount; ++k) {

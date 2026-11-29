@@ -26,6 +26,7 @@ add_library(histsim
     src/language.cpp
     src/parallel.cpp
     src/systems/conditions.cpp
+    src/systems/contacts.cpp
     src/systems/culture.cpp
     src/systems/disease.cpp
     src/systems/economy.cpp

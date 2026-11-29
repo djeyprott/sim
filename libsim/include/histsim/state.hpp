@@ -286,6 +286,12 @@ struct Polity {
     std::uint32_t rebel = 0;        // a figure who takes the throne next: a rebel leader who overthrew the dynasty, or a general's coup
     std::uint32_t commander = 0;    // its general (index into SimState::commanders), 0 if none
     std::uint32_t priest = 0;       // its high priest (a figure), 0 if none
+    // Holding its people on the land (MigrationSystem): since when (kNever:
+    // it lets them go), and last year's people who left its land for land
+    // outside it and who would have but were held.
+    Tick holds = kNever;
+    double leaving = 0.0;
+    double held = 0.0;
 };
 
 // A general's command of a polity's armies (PolitySystem appoints, WarSystem
@@ -469,6 +475,19 @@ struct Truce {
     Tick until = 0;
 };
 
+// A band of fighters hired from another people by a realm at war
+// (WarSystem). It brings word of its homeland to its employers and of
+// theirs home again (contacts.hpp), remembered for a generation after.
+struct MercenaryBand {
+    CellId home = kInvalidCell;  // the land they come from
+    std::uint32_t culture = 0;   // their people
+    std::uint32_t polity = 0;    // who hired them
+    std::uint32_t war = 0;       // the war they were hired for
+    double men = 0.0;
+    Tick hired = 0;
+    Tick ended = kNever;         // paid off, unpaid or their war over
+};
+
 enum class WarGoal : std::uint8_t {
     Conquest = 0,      // take land; the loser may become a vassal
     Tribute = 1,       // make the loser a tributary (nomads against farmers)
@@ -556,6 +575,7 @@ enum class MigrationCause : std::uint8_t {
     Conquest = 5,   // herders following their horde into land it took in war
     Burden = 6,     // too much of their harvest was taken (tribute, the annona)
     Plague = 7,     // they fled disease
+    Deported = 8,   // their conquerors moved them to land of their own
 };
 
 // A folk migration: a people moving in a body to land further off.
@@ -566,7 +586,7 @@ struct FolkMovement {
     std::uint32_t language = 0, culture = 0;
     MigrationCause cause = MigrationCause::Famine;
     std::uint32_t pushed_by = 0;  // for Displaced: the index of the movement that pushed them, + 1
-    std::uint32_t polity = 0;     // for Wandering: the polity on the move
+    std::uint32_t polity = 0;     // for Wandering: the polity on the move; for Deported: the conquerors
 };
 
 // Where a technique was invented independently.
@@ -765,6 +785,7 @@ struct Conditions {
     std::vector<float> room;       // people the land could feed with their own ways, minus its people
     std::vector<float> town_gap;   // townspeople the surplus would feed, minus those there
     std::vector<float> slow_food, slow_danger, slow_burden, slow_sickness;
+    std::vector<float> control;    // its ruler's control there this year, 0-1 (0 unruled; written by war)
 };
 
 struct SimState {
@@ -845,6 +866,7 @@ struct SimState {
     std::vector<War> wars;
     std::vector<Alliance> alliances;
     std::vector<Truce> truces;
+    std::vector<MercenaryBand> mercenaries;
     std::vector<std::uint32_t> war_deaths;
     std::vector<std::uint8_t> strife;
     std::int64_t war_deaths_total = 0;
